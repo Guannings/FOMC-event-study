@@ -180,8 +180,10 @@ def test_committed_tables_rebuild_from_committed_abnormal_returns(folder):
         # "Not numeric" rather than "object", because pandas 3 gives text its own dtype.
         for col in table.columns:
             if not pd.api.types.is_numeric_dtype(table[col]):
-                table[col] = table[col].fillna("").astype(str)
-                on_disk[col] = on_disk[col].fillna("").astype(str)
+                # via object: an all-blank column is read as float NaN, and filling a
+                # float column with text is deprecated
+                table[col] = table[col].astype(object).fillna("").astype(str)
+                on_disk[col] = on_disk[col].astype(object).fillna("").astype(str)
         pd.testing.assert_frame_equal(on_disk, table, check_exact=False, rtol=1e-8,
                                       check_dtype=False, check_names=False)
 
