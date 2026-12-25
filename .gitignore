@@ -16,6 +16,7 @@ venv/
 *.lst
 *.log
 sashtml*.png
+*.sas7bdat
 
 # OS
 .DS_Store
@@ -35,3 +36,6 @@ Thumbs.db
 *.fls
 *.bbl
 *.blg
+
+# Local snapshot of the downloaded prices and factors (not redistributed)
+data/

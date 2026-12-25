@@ -1,42 +1,62 @@
 /*=========================================================================
   FOMC Event Study with the Fama-French 3-Factor Model -- SAS port
-  Investments Final Project, June 2026
+  Investments Final Project, June 2026; corrected December 2026
 
-  Same analysis as event_study.py and event_study.R:
-    - 30 large-cap US tickers, 9 FOMC events => 270 firm-events
+  *** NOT RUN SINCE THE DECEMBER 2026 CORRECTIONS. ***
+  The corrections below were made by reading the program, without a SAS
+  session to execute it. Treat it as a draft until a log confirms it runs.
+  The Python script is the reference; the R port is checked against it.
+
+  Re-implements the pooled part of event_study.py for the paper's sample:
+    - 30 large-cap US tickers, 9 FOMC announcements => 270 firm-events
     - FF3 estimation on [-250, -30], event window [-5, +5]
-    - t-tests on [-1,+1], [0,+1], [0,+5]
+    - pooled t-tests on [-1,+1], [0,+1], [0,+5], treating firm-events as
+      independent ("naive") and on the nine event means ("event")
     - CAAR plot + sector breakdown
 
+  t = 0 is the day the FOMC statement is released. Until December 2026 this
+  file used the day after (the day the new range took effect).
+
   TWO-STEP WORKFLOW (SAS lacks a native Yahoo Finance / Ken French API):
-    1. Run event_study.py (or .R) first --- it produces the raw inputs
-       in ./results/ that this SAS script consumes:
-         results/prices.csv   (Date, ticker, adj_close)        -- export from Python
-         results/ff3.csv      (Date, Mkt_RF, SMB, HML, RF)     -- export from Python
-       To generate these from Python add at the end of event_study.py:
-         px.stack().to_frame('adj_close').reset_index().rename(
-             columns={'level_1':'ticker'}).to_csv('results/prices.csv', index=False)
-         ff.reset_index().to_csv('results/ff3.csv', index=False)
-    2. Then run this script.
+    1. Run `python event_study.py` first. It writes the inputs this program
+       reads:
+         data/prices_long.csv   (Date, ticker, adj_close)
+         data/ff3.csv           (Date, Mkt-RF, SMB, HML, RF; decimals)
+    2. Then run this program.
+
+  Corrected in December 2026:
+    - event dates moved to the statement days
+    - returns sorted by Date before PROC TRANSPOSE ... BY Date
+    - event dates passed as DATE9 so that "&evdt"d is a valid date literal
+    - RSQUARE added to PROC REG so that _RSQ_ exists in OUTEST=
+    - the PROC APPEND step that used IN= and LENGTH (neither is valid
+      there) replaced by a DATA step
+    - window labels wrapped in %STR() because they contain a comma
+    - event-level tests added
 
   Outputs:
-    results/sas_aar_caar.csv      AAR + CAAR by event-time
-    results/sas_ttests.csv        t-test results
-    results/sas_caar_plot.png     main CAAR chart
-    results/sas_sector_plot.png   sector breakdown chart
+    results/sas/sas_aar_caar.csv      AAR + CAAR by event-time
+    results/sas/sas_ttests.csv        test results
+    results/sas/sas_caar_plot.png     main CAAR chart
+    results/sas/sas_sector_plot.png   sector breakdown chart
 =========================================================================*/
 
-%let work_dir = /path/to/inclass/final project;    /* <<< EDIT ME */
-libname proj "&work_dir.";
+options validvarname=v7;                           /* "Mkt-RF" is read as Mkt_RF */
+
+%let work_dir = /path/to/fomc-event-study;         /* <<< EDIT ME */
+options dlcreatedir;                               /* create results/sas if it is missing */
+libname proj "&work_dir./results/sas";             /* SAS data sets and outputs live here */
 
 /*--- 1. Read raw inputs --------------------------------------------------*/
-proc import datafile="&work_dir./results/prices.csv"
+proc import datafile="&work_dir./data/prices_long.csv"
     out=proj.prices dbms=csv replace;
     getnames=yes;
+    guessingrows=max;
 run;
-proc import datafile="&work_dir./results/ff3.csv"
+proc import datafile="&work_dir./data/ff3.csv"
     out=proj.ff3 dbms=csv replace;
     getnames=yes;
+    guessingrows=max;
 run;
 
 /*--- 2. Sector mapping ---------------------------------------------------*/
@@ -77,22 +97,22 @@ CVX   Energy
 ;
 run;
 
-/*--- 3. FOMC event dates -------------------------------------------------*/
+/*--- 3. FOMC statement release dates (the paper's nine events) -----------*/
 data proj.events;
     length event_date 8 event_id 8 action $8;
     informat event_date yymmdd10.;
     format   event_date yymmdd10.;
     input event_id event_date action $;
     datalines;
-1 2022-03-17  +25bp
-2 2022-06-16  +75bp
-3 2022-09-22  +75bp
-4 2023-03-23  +25bp
-5 2024-09-19  -50bp
-6 2024-12-19  -25bp
-7 2025-09-18  -25bp
-8 2025-10-30  -25bp
-9 2025-12-11  -25bp
+1 2022-03-16  +25bp
+2 2022-06-15  +75bp
+3 2022-09-21  +75bp
+4 2023-03-22  +25bp
+5 2024-09-18  -50bp
+6 2024-12-18  -25bp
+7 2025-09-17  -25bp
+8 2025-10-29  -25bp
+9 2025-12-10  -25bp
 ;
 run;
 
@@ -110,7 +130,10 @@ data proj.returns;
     if not missing(ret);
 run;
 
-/* Wide-format returns merged with FF3 (one row per Date) */
+/* Wide-format returns merged with FF3 (one row per Date).
+   The returns are sorted by ticker; BY Date needs them sorted by Date. */
+proc sort data=proj.returns; by Date ticker; run;
+
 proc transpose data=proj.returns out=proj.ret_wide(drop=_NAME_) prefix=R_;
     by Date;
     id ticker;
@@ -144,13 +167,13 @@ quit;
     /* count grid */
     proc sql noprint;
         select count(*) into :n_pairs from proj.grid;
-        select ticker, sector, event_id, put(event_date, yymmdd10.)
+        select ticker, sector, event_id, put(event_date, date9.)
           into :tk1-:tk999, :sec1-:sec999, :evid1-:evid999, :evdt1-:evdt999
           from proj.grid;
     quit;
 
     /* result accumulators */
-    data proj.betas; length ticker $5 sector $20 alpha beta_mkt beta_smb beta_hml r_squared n_obs 8;
+    data proj.betas; length ticker $5 sector $20 event_id alpha beta_mkt beta_smb beta_hml r_squared n_obs 8;
         stop; run;
     data proj.ar;    length ticker $5 sector $20 event_id 8 t 8 ar 8;
         stop; run;
@@ -161,7 +184,7 @@ quit;
         %let evid  = &&evid&k;
         %let evdt  = &&evdt&k;
 
-        /* index of event date in the panel (nearest trading day) */
+        /* row of the event date in the panel: &evdt is DATE9, e.g. 16MAR2022 */
         proc sql noprint;
             select count(*) into :i
               from proj.panel where Date <= "&evdt"d;
@@ -180,14 +203,24 @@ quit;
             if cmiss(of ex_ret Mkt_RF SMB HML) = 0;
         run;
 
-        proc reg data=_est noprint outest=_coefs;
-            model ex_ret = Mkt_RF SMB HML / noprint;
+        proc sql noprint;
+            select count(*) into :n_est trimmed from _est;
+        quit;
+
+        /* RSQUARE puts _RSQ_ into the OUTEST= data set */
+        proc reg data=_est noprint outest=_coefs rsquare;
+            model ex_ret = Mkt_RF SMB HML;
         run; quit;
 
         data _coefs;
-            set _coefs;
-            keep Intercept Mkt_RF SMB HML _RSQ_;
-            rename Intercept=alpha Mkt_RF=beta_mkt SMB=beta_smb HML=beta_hml _RSQ_=r_squared;
+            length ticker $5 sector $20;
+            set _coefs(keep=Intercept Mkt_RF SMB HML _RSQ_
+                       rename=(Intercept=alpha Mkt_RF=beta_mkt SMB=beta_smb
+                               HML=beta_hml _RSQ_=r_squared));
+            ticker   = "&tk";
+            sector   = "&sec";
+            event_id = &evid;
+            n_obs    = &n_est;
         run;
 
         proc sql noprint;
@@ -195,17 +228,7 @@ quit;
               into :alpha, :b_mkt, :b_smb, :b_hml, :r2 from _coefs;
         quit;
 
-        proc append base=proj.betas data=_coefs(in=a) force;
-            length ticker $5 sector $20 event_id 8 n_obs 8;
-        run;
-        data proj.betas;
-            set proj.betas;
-            if missing(ticker) then do;
-                ticker   = "&tk";
-                sector   = "&sec";
-                event_id = &evid;
-            end;
-        run;
+        proc append base=proj.betas data=_coefs force; run;
 
         /* event window */
         data _ev;
@@ -244,7 +267,7 @@ data proj.aar;
     CAAR_pct = CAAR * 100;
 run;
 
-proc export data=proj.aar outfile="&work_dir./results/sas_aar_caar.csv"
+proc export data=proj.aar outfile="&work_dir./results/sas/sas_aar_caar.csv"
     dbms=csv replace; run;
 
 /*--- 8. CAR per firm-event and t-tests -----------------------------------*/
@@ -257,47 +280,67 @@ proc export data=proj.aar outfile="&work_dir./results/sas_aar_caar.csv"
         group by ticker, event_id;
     quit;
 
+    /* naive: every firm-event counted as an independent observation */
     ods output TTests=_tt Statistics=_st;
     proc ttest data=_car h0=0;
         var car;
     run;
     ods output close;
 
+    /* event level: one mean per announcement, because the firms share one
+       shock on an announcement day */
+    proc sql;
+        create table _evmean as
+        select event_id, mean(car) as car
+        from _car
+        group by event_id;
+    quit;
+
+    ods output TTests=_tte Statistics=_ste;
+    proc ttest data=_evmean h0=0;
+        var car;
+    run;
+    ods output close;
+
     data _r;
         length window $10;
-        merge _st _tt;
-        window     = "&tag";
+        merge _st(keep=N Mean StdDev)
+              _tt(keep=tValue Probt rename=(tValue=t_naive Probt=p_naive))
+              _ste(keep=N rename=(N=n_events))
+              _tte(keep=tValue Probt rename=(tValue=t_event Probt=p_event));
+        window       = "&tag";
         mean_car_pct = Mean * 100;
         std_car_pct  = StdDev * 100;
-        keep window mean_car_pct std_car_pct tValue Probt N;
+        keep window mean_car_pct std_car_pct N t_naive p_naive n_events t_event p_event;
     run;
     proc append base=proj.tests data=_r force; run;
 %mend;
 
 data proj.tests;
-    length window $10 mean_car_pct std_car_pct tValue Probt 8 N 8;
+    length window $10 mean_car_pct std_car_pct N t_naive p_naive n_events t_event p_event 8;
     stop; run;
 
-%do_window(-1, 1, [-1,+1]);
-%do_window( 0, 1, [0,+1]);
-%do_window( 0, 5, [0,+5]);
+/* %str() keeps the comma inside the label from splitting the argument */
+%do_window(-1, 1, %str([-1,+1]));
+%do_window( 0, 1, %str([0,+1]));
+%do_window( 0, 5, %str([0,+5]));
 
 proc print data=proj.tests noobs;
-    title "Headline t-tests on CAR (H0: mean CAR = 0)";
+    title "Pooled tests on CAR (H0: mean CAR = 0): naive and event-level";
 run;
 
-proc export data=proj.tests outfile="&work_dir./results/sas_ttests.csv"
+proc export data=proj.tests outfile="&work_dir./results/sas/sas_ttests.csv"
     dbms=csv replace; run;
 
 /*--- 9. Plots ------------------------------------------------------------*/
 ods graphics on / reset=all width=9in height=5.5in imagename="sas_caar_plot";
-ods listing gpath="&work_dir./results/";
+ods listing gpath="&work_dir./results/sas/";
 
 proc sgplot data=proj.aar;
     title "CAAR around FOMC rate decisions (9 events x 30 firms)";
     refline 0  / axis=y lineattrs=(color=gray pattern=solid thickness=1);
     refline 0  / axis=x lineattrs=(color=red  pattern=dash  thickness=1)
-                  label="FOMC announcement";
+                  label="FOMC statement day";
     series x=t y=CAAR_pct / lineattrs=(color=navy thickness=2)
                             markers markerattrs=(symbol=circlefilled color=navy);
     xaxis label="Event time t (trading days)" values=(-5 to 5 by 1);
